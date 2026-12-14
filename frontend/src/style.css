@@ -5,3 +5,30 @@
 html, body, #app { min-width: 0; height: auto; }
 body { margin: 0; background: transparent; }
 #app { min-height: inherit; }
+main, main > *, .scroll { min-width: 0; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.muted { color: var(--z-color-text-secondary); font-size: var(--z-font-size-xs); }
+.group-box { min-width: 0; border: 1px solid var(--z-color-border-secondary); border-radius: var(--z-border-radius-lg); overflow: hidden; }
+select { min-width: 0; background: var(--z-input-bg); color: var(--z-color-text); border-radius: var(--z-border-radius); min-height: var(--z-control-height); padding: 0 10px; box-shadow: var(--z-input-shadow); }
+option { background: var(--z-color-bg-container); }
+.bar select { min-height: var(--z-control-height-sm); }
+input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--z-color-primary); }
+.link, .tab, .metric, select { cursor: pointer; }
+.link { color: var(--z-color-primary-text); text-align: left; }
+.link:hover { text-decoration: underline; }
+.metric { width: 100%; display: grid; gap: 3px; padding: 12px; text-align: left; border-radius: var(--z-card-border-radius); }
+.tab { padding: 7px 12px; border-radius: var(--z-border-radius); font-weight: 600; }
+.metric:hover, .tab:hover, tbody tr:hover { background: var(--z-color-fill-quaternary); }
+.metric[aria-pressed=true], .tab[aria-pressed=true] { color: var(--z-color-primary-on-container); background: var(--z-color-primary-container); box-shadow: inset 0 0 0 1px var(--z-color-primary); }
+:is(.link,.tab,.metric,select,.scroll,#model-details):focus-visible { outline: 2px solid var(--z-color-primary); outline-offset: -2px; }
+.scroll { overflow-x: auto; }
+.scroll table { width: 100%; white-space: nowrap; text-align: left; font-variant-numeric: tabular-nums; }
+.scroll th, .scroll td { padding: 7px 12px; }
+.scroll thead { background: var(--z-color-fill-alter); color: var(--z-color-text-secondary); }
+.scroll tbody tr + tr { border-top: 1px solid var(--z-color-border-secondary); }
+.scroll th .link { max-width: 18rem; overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 639px) {
+  .metric { padding: 8px 12px; grid-template-columns: 1fr auto; align-items: center; }
+  .metric .muted { grid-column: 1 / -1; }
+  .metric b { font-size: var(--z-font-size-lg); }
+}

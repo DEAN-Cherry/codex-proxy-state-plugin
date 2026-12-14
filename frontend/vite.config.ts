@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import vue from '@vitejs/plugin-vue'
+import CodexProxyUI from '@codex-proxy/ui/vite'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
 export default defineConfig(({ command }) => ({
   define: { 'process.env.NODE_ENV': JSON.stringify(command === 'serve' ? 'development' : 'production') },
   resolve: { dedupe: ['vue'] },
-  plugins: [vue(), tailwindcss(), {
+  plugins: [vue(), CodexProxyUI({ themePrefix: 'z' }), tailwindcss(), {
     name: 'plugin-page-entry',
     async generateBundle() {
       const template = await readFile(new URL('./index.html', import.meta.url), 'utf8')

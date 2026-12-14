@@ -24,6 +24,32 @@ const hostWithPages = (pages: Array<() => ReturnType<typeof json>>): PluginHost 
   },
 })
 
+test('scheduled refresh pauses when disabled, hidden or editing, and publishes only complete results', async () => {
+  const page = (id: string, nextCursor: string | null, nowMs: number) => json({ accounts: [account(id)], nextCursor, nowMs, diagnostics: { unattributed: 0, dropped: 0, storageFailures: 0 } })
+  const steps = [() => page('old', null, now), () => page('partial', 'partial', now + 1), () => json({}, 500), () => page('new', null, now + 2)]
+  const host = hostWithPages(steps)
+  const state = createStateController(() => host)
+  await state.loadOverview()
+  await state.tick(false)
+  state.interval.value = 15
+  await state.tick(true)
+  state.modalOpen.value = true
+  await state.tick(false)
+  state.modalOpen.value = false
+  assert.equal(steps.length, 3)
+  const pending = state.tick(false)
+  state.tick(false)
+  assert.equal(steps.length, 2)
+  await pending
+  assert.ok(state.overviewError.value)
+  assert.equal(state.nowMs.value, now)
+  assert.deepEqual(state.accounts.value.map(a => a.accountId), ['old'])
+  await state.tick(false)
+  assert.equal(state.overviewError.value, '')
+  assert.equal(state.nowMs.value, now + 2)
+  assert.deepEqual(state.accounts.value.map(a => a.accountId), ['new'])
+})
+
 test('overview auto-loads cursor pages and aggregates all accounts', async () => {
   const requested: unknown[] = []
   const host: PluginHost = {

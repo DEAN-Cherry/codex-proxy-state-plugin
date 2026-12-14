@@ -6,7 +6,7 @@ use gateway_plugin_sdk::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    records::{ModelView, Source},
+    records::{MAX_HISTORY, ModelView, Source},
     settings::{Validation, valid_identifier},
     state::{AppState, Diagnostics, now_ms},
 };
@@ -59,6 +59,7 @@ struct ModelSummary {
     last_observed_at_ms: u64,
     expires_at_ms: u64,
     latest_length: u32,
+    recent_lengths: Vec<u32>,
     latest_fingerprint: String,
     source: Source,
     validation: Validation,
@@ -67,6 +68,12 @@ struct ModelSummary {
 
 impl From<ModelView> for ModelSummary {
     fn from(model: ModelView) -> Self {
+        // 详情历史已按保留窗口过滤，最新在前；概况仅按时间正序投影长度。
+        let recent_lengths = model.history[..model.history.len().min(MAX_HISTORY)]
+            .iter()
+            .rev()
+            .map(|sample| sample.length)
+            .collect();
         Self {
             model: model.model,
             observations: model.observations,
@@ -75,6 +82,7 @@ impl From<ModelView> for ModelSummary {
             last_observed_at_ms: model.last_observed_at_ms,
             expires_at_ms: model.expires_at_ms,
             latest_length: model.latest_length,
+            recent_lengths,
             latest_fingerprint: model.latest_fingerprint,
             source: model.source,
             validation: model.validation,

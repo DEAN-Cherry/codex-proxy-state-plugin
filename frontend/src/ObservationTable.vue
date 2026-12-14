@@ -1,61 +1,54 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { BaseCard, BaseInput, BaseTag } from '@codex-proxy/ui'
+import { computed, ref, watch } from 'vue'
+import { ZCard, ZInput, ZTag } from '@codex-proxy/ui'
 import type { Snapshot } from './api'
-import ModelDetails from './ModelDetails.vue'
-const props = defineProps<{ snapshot: Snapshot }>()
+import LengthTrend from './LengthTrend.vue'
+const props = defineProps<{ snapshot: Snapshot, initial: string }>()
 const filter = ref('')
-const activeModel = ref('')
-const rows = computed(() => props.snapshot.models.filter(row => row.model.toLowerCase().includes(filter.value.toLowerCase())))
-const sections = computed(() => [
-  { key: 'active', title: '有效 State', rows: rows.value.filter(row => !row.expired), empty: '没有保留窗口内的有效 State' },
-  { key: 'history', title: '历史 State', rows: rows.value.filter(row => row.expired), empty: '' },
-])
-const historyCount = computed(() => props.snapshot.models.filter(row => row.expired).length)
-const detail = computed(() => rows.value.find(row => row.model === activeModel.value))
-const ruleNames = { matched: '匹配', mismatch: '不匹配', unrestricted: '未限制' }
+const active = ref(props.initial)
+const rows = computed(() => props.snapshot.models.filter(row => row.model.toLowerCase().includes(filter.value.trim().toLowerCase())))
+const model = computed(() => rows.value.find(row => row.model === active.value))
+const source = { http_header: '响应头', sse_metadata: 'SSE 元数据', websocket_metadata: 'WebSocket 元数据' }
+const rule = { matched: '匹配', mismatch: '不匹配', unrestricted: '未限制' }
 const time = (ms: number) => new Date(ms).toLocaleString('zh-CN', { hour12: false })
+const details = ref<{ focus(): void, scrollIntoView(options: { block: 'nearest' }): void }>()
+watch(details, el => { el?.focus(); el?.scrollIntoView({ block: 'nearest' }) }, { flush: 'post' })
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-4">
-    <BaseCard title="实际发送模型" padding="compact">
-      <template #actions>
-        <div class="flex flex-wrap gap-2">
-          <BaseTag>{{ snapshot.models.length - historyCount }} 个有效</BaseTag>
-          <BaseTag v-if="historyCount">{{ historyCount }} 个历史</BaseTag>
+  <ZCard header="实际发送模型" padding="compact">
+    <ZInput v-model="filter" aria-label="筛选模型" placeholder="筛选模型" type="search" />
+    <template v-for="expired in [false, true]" :key="String(expired)">
+      <template v-if="rows.some(row => row.expired === expired)">
+        <h3 class="my-2 font-bold">{{ expired ? '历史 State · 已过本地窗口，仅保留摘要' : '窗口内 State' }}</h3>
+        <div class="scroll" tabindex="0" role="region" :aria-label="expired ? '历史模型' : '窗口内模型'">
+          <table>
+            <thead><tr><th>模型</th><th>最新长度</th><th>最新规则</th><th>样本</th><th>最后观测</th><th>本地过期时间</th></tr></thead>
+            <tbody><tr v-for="row in rows.filter(item => item.expired === expired)" :key="row.model" :class="{ 'bg-z-primary-container': active === row.model }">
+              <th scope="row"><button class="link" :aria-expanded="active === row.model" @click="active = active === row.model ? '' : row.model">{{ row.model }}</button></th>
+              <td>{{ row.latestLength }}</td><td>{{ rule[row.validation] }}</td><td>{{ row.observations }}</td><td>{{ time(row.lastObservedAtMs) }}</td><td>{{ time(row.expiresAtMs) }}</td>
+            </tr></tbody>
+          </table>
         </div>
       </template>
-      <label for="filter" class="mb-2 text-cp-sm font-bold">筛选模型</label>
-      <BaseInput id="filter" v-model="filter" placeholder="输入模型名称" type="search" />
-      <template v-if="rows.length">
-        <template v-for="section in sections" :key="section.key">
-          <h3 v-if="section.rows.length || section.empty" class="mt-4 mb-2 text-cp-sm font-bold">{{ section.title }}<span v-if="section.key === 'history'" class="ml-2 font-normal text-cp-xs text-cp-text-secondary">保留窗口已过，仅保留最新摘要</span></h3>
-          <div v-if="section.rows.length" class="overflow-x-auto rounded-cp focus-visible:outline-2 focus-visible:outline-cp-control-outline" tabindex="0" role="region" :aria-label="`${section.title}模型观测表，可横向滚动`">
-            <table class="w-full border-collapse whitespace-nowrap text-left text-cp-sm">
-              <thead class="bg-cp-fill-tertiary text-cp-text-secondary"><tr>
-                <th scope="col" class="px-3 py-2">模型</th><th scope="col" class="px-3 py-2">最新长度</th>
-                <th scope="col" class="px-3 py-2">长度规则</th><th scope="col" class="px-3 py-2">保留样本</th>
-                <th scope="col" class="px-3 py-2">最后观测</th><th scope="col" class="px-3 py-2">{{ section.key === 'history' ? '过期于' : '保留至' }}</th>
-              </tr></thead>
-              <tbody><tr v-for="row in section.rows" :key="row.model" :class="activeModel === row.model ? 'bg-cp-primary-container' : 'even:bg-cp-fill-quaternary hover:bg-cp-fill-tertiary'">
-                <th scope="row" class="min-w-32 px-3 py-2">
-                  <button type="button" class="max-w-64 cursor-pointer whitespace-normal break-all rounded-cp border-0 bg-transparent p-0 text-left font-mono text-cp-primary-text underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-cp-control-outline" :aria-expanded="activeModel === row.model" :aria-controls="detail ? 'model-details' : undefined" @click="activeModel = activeModel === row.model ? '' : row.model">{{ row.model }}</button>
-                </th>
-                <td class="px-3 py-2 font-mono">{{ row.latestLength }}</td>
-                <td class="px-3 py-2"><BaseTag :type="row.validation === 'mismatch' ? 'warning' : 'neutral'">{{ ruleNames[row.validation] }}</BaseTag></td>
-                <td class="px-3 py-2 font-mono">{{ row.observations }}</td><td class="px-3 py-2">{{ time(row.lastObservedAtMs) }}</td>
-                <td class="px-3 py-2">{{ time(row.expiresAtMs) }}</td>
-              </tr></tbody>
-            </table>
-          </div>
-          <p v-else-if="section.empty" class="m-0 text-cp-sm text-cp-text-secondary">{{ section.empty }}</p>
-        </template>
-      </template>
-      <p v-else class="my-4 text-cp-text-secondary">{{ snapshot.models.length ? '没有匹配的模型' : '未观测到 State，业务响应出现可见元数据后记录将在此显示' }}</p>
-      <p class="mt-3 mb-0 text-cp-xs text-cp-text-secondary">每账号最多保留 16 个模型，每模型统计保留窗口内最近 12 条有界观测，不是全量审计</p>
-      <p class="mt-2 mb-0 text-cp-xs text-cp-text-secondary">数据截至 {{ time(snapshot.nowMs) }}，点击模型查看长度分布和历史</p>
-    </BaseCard>
-    <ModelDetails v-if="detail" id="model-details" :model="detail" />
-  </div>
+    </template>
+    <p v-if="!rows.length">{{ snapshot.models.length ? '没有匹配的模型' : '未观测到 State' }}</p>
+    <p class="muted mt-2">截至 {{ time(snapshot.nowMs) }} · 每账号最多 16 个模型，每模型保留窗口内最近 12 条样本，非全量审计</p>
+  </ZCard>
+  <section v-if="model" id="model-details" :key="model.model" ref="details" tabindex="-1" class="group-box p-3">
+    <h3 class="mb-2 break-all font-bold">模型详情 · {{ model.model }}</h3>
+    <p class="break-all">最新摘要 {{ model.latestFingerprint }} · {{ source[model.source] }} · {{ model.expired ? '已过期' : '窗口内' }}</p>
+    <div class="bar my-2"><LengthTrend :row="model" /></div>
+    <p>匹配 {{ model.matched }} · 不匹配 {{ model.mismatched }} · 未限制 {{ model.observations - model.matched - model.mismatched }}</p>
+    <div class="bar my-2">长度分布 <ZTag v-for="item in model.lengths" :key="item.length">{{ item.length }} × {{ item.count }}</ZTag><span v-if="!model.lengths.length">暂无样本</span></div>
+    <h4 class="font-bold">最近历史</h4>
+    <div v-if="model.history.length" class="scroll" tabindex="0" role="region" aria-label="最近历史">
+      <table>
+        <thead><tr><th>时间</th><th>长度</th><th>摘要</th><th>来源</th><th>规则</th></tr></thead>
+        <tbody><tr v-for="(item, index) in model.history" :key="index"><td>{{ time(item.observedAtMs) }}</td><td>{{ item.length }}</td><td>{{ item.fingerprint }}</td><td>{{ source[item.source] }}</td><td>{{ rule[item.validation] }}</td></tr></tbody>
+      </table>
+    </div>
+    <p v-else class="muted">窗口内暂无历史</p>
+  </section>
+  <p v-else-if="active && !filter" role="status">该模型已不在当前快照中</p>
 </template>

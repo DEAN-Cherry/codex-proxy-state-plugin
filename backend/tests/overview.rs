@@ -167,6 +167,7 @@ async fn overview_keeps_empty_disabled_and_unavailable_accounts_distinct() {
     assert!(observed["error"].is_null());
     assert_eq!(observed["models"][0]["validation"], "matched");
     assert_eq!(observed["models"][0]["model"], "mapped-model");
+    assert_eq!(observed["models"][0]["recentLengths"], json!([]));
     assert!(observed["models"][0].get("history").is_none());
     assert!(observed["models"][0].get("lengths").is_none());
     assert_eq!(result["accounts"][1]["enabled"], false);
@@ -174,6 +175,60 @@ async fn overview_keeps_empty_disabled_and_unavailable_accounts_distinct() {
     assert!(result["accounts"][1]["error"].is_null());
     assert_eq!(result["accounts"][2]["error"], "unavailable");
     assert!(result["accounts"][2]["observationEnabled"].is_null());
+}
+
+#[tokio::test]
+async fn overview_projects_only_recent_lengths_without_extra_reads() {
+    let mut peer = Peer::start().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let sample = |at: u64, length: u32| {
+        json!({"observedAtMs":at,"length":length,"fingerprint":format!("{at:x}"),
+            "source":"http_header","validation":"unrestricted","eventId":format!("private-{at}")})
+    };
+    let history: Vec<_> = (1..=13).map(|i| sample(now - i, i as u32)).rev().collect();
+    let models = json!([
+        {"model":"bounded","history":history},
+        {"model":"mixed","history":[sample(now - 90_000_000, 99), sample(now - 20, 42)]}
+    ]);
+    let mut reads = 0;
+    let (status, page) = peer
+        .api(
+            "POST",
+            "api/overview",
+            Some(json!({})),
+            |method, params, _| match method {
+                "host.data.accounts.list" => Ok((
+                    json!({}),
+                    serde_json::to_vec(&json!({
+                        "schema_version":1,"accounts":[account("acct-a", true)],"next_cursor":null,
+                    }))
+                    .unwrap(),
+                )),
+                "host.state.get" => {
+                    reads += 1;
+                    let record = if params["namespace"] == "observations" {
+                        json!({"schema_version":1,"version":1,"value":{"models":models}})
+                    } else {
+                        Value::Null
+                    };
+                    Ok((json!({"record":record}), Vec::new()))
+                }
+                _ => panic!("unexpected callback {method}"),
+            },
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(reads, 2);
+    let summaries = &page["accounts"][0]["models"];
+    assert_eq!(
+        summaries[0]["recentLengths"],
+        json!([12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+    );
+    assert_eq!(summaries[1]["recentLengths"], json!([42]));
+    assert!(!page.to_string().contains("private-"));
 }
 
 #[tokio::test]

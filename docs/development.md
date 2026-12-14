@@ -15,7 +15,7 @@ SDK 版本以 `backend/Cargo.toml` 中 `gateway-plugin-sdk` 的 `rev` 为准，�
 1. 核对远端标签、当前提交、版本与 SDK 锁定提交
 2. 前端 Lint、测试、类型检查及构建，后端 Rustfmt、Clippy 与完整测试
 3. 使用固定的 `cargo-zigbuild==0.23.4`、`ziglang==0.14.1` 构建 Linux x86_64 GNU（glibc 2.28 基线）release 二进制，不复用本地产物
-4. 用 Bun 1.4.2 启动该 release 二进制，验证协议 2、56 个账号在目录与分页概况中的邮箱优先标签及隐私投影、HTTP/WS 观测、设置保存与 CAS 409
+4. 用 Bun 1.4.2 启动该 release 二进制，验证 RPC v7、56 个账号在目录与分页概况中的邮箱优先标签及隐私投影、近期长度顺序、HTTP/WS 观测、设置保存与 CAS 409
 5. 从 `backend/Cargo.toml` 动态读取 SDK 提交，安装同提交的官方 `cpr-plugin` 并打包；检查 ELF 架构、GLIBC 版本引用、清单/协议合同、每个包内文件与摘要
 6. 创建 Draft Release，仅上传 `.tar.gz` 与 `.sha256`；下载全部附件并核对文件名、摘要及本次构建内容，再发布为非预发布的 Latest
 
@@ -58,12 +58,19 @@ cargo zigbuild --manifest-path backend/Cargo.toml --release --locked --target x8
 ```sh
 cargo build --manifest-path backend/Cargo.toml --locked
 pnpm --dir frontend build
+QA_PLUGIN_BINARY="$PWD/backend/target/debug/codex-proxy-state-plugin" bun scripts/qa-smoke.mjs
 bun scripts/qa-host.mjs
 ```
 
-打开输出的 `http://127.0.0.1:4178`（可用 `QA_PORT` 修改）。仅调页面样式时可运行 `pnpm --dir frontend dev`，
-打开 `/preview.html` 夹具页面，参数见 [DESIGN.md](../DESIGN.md)。
-两者都不等同于在 Linux 正式宿主中安装并以真实流量验证。
+打开输出的 `http://127.0.0.1:4178`。本地替身直接提供 `frontend/dist/` 与真实插件进程。在另一终端运行以下回归（需已安装 agent-browser 与浏览器；如改端口，两终端设置相同 `QA_PORT`）：
+
+```sh
+bash scripts/qa-theme.sh
+```
+
+回归在同页切换 `--z-*`、`--cp-*` 和无注入的明暗主题，检查卡片圆角与背景、下拉框及输入框背景，并用自定义颜色确认宿主变量生效。手动验收：点击「近期长度变化」，检查 `gpt-6-astra` 的 4 条样本、3 次变化和 +188；开启隐私模式，切到矩阵并从单元格进入详情，确认账号标签不泄露。选择 15 秒自动刷新后打开详情，修改规则但不保存，跨过刷新周期检查草稿保留。
+
+仅调样式时可运行 `pnpm --dir frontend dev`，打开 `/preview.html` 夹具页面，支持 `?prefix=cp`、`?prefix=none` 及 [DESIGN.md](../DESIGN.md) 中的参数。预览不能代替生产产物回归；两者都不等同于在 Linux 正式宿主中安装并以真实流量验证。
 
 ## 可选手动打包
 
@@ -79,5 +86,5 @@ cargo install --locked --git https://github.com/zyycn/codex-proxy-rs.git \
 ```
 
 生成的 `.tar.gz` 与 `.sha256` 通过摘要绑定二进制和静态资源。
-在 Linux 上可用 `python3 scripts/verify-package.py --tag v0.4.1 --directory dist --binary <本次构建的二进制路径>` 复现包校验（需 Python 3.11+、`readelf`）。
+在 Linux 上可用 `python3 scripts/verify-package.py --tag v0.5.0 --directory dist --binary <本次构建的二进制路径>` 复现包校验（需 Python 3.11+、`readelf`）。校验同时检查前端入口、单文件大小、主题变量与预览夹具隔离。
 进程冒烟命令为 `QA_PLUGIN_BINARY=<本次构建的二进制路径> bun scripts/qa-smoke.mjs`。

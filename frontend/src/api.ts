@@ -18,11 +18,12 @@ export const settingsSchema = z.object({
 const modelSummary = z.object({
   model: z.string().min(1), observations: count, matched: count, mismatched: count,
   lastObservedAtMs: timestamp, expiresAtMs: timestamp, latestLength: count, latestFingerprint: z.string(),
-  source, validation, expired: z.boolean(),
-}).strict().refine(row => row.matched + row.mismatched <= row.observations)
+  source, validation, expired: z.boolean(), recentLengths: z.array(count).max(12).optional(),
+}).refine(row => row.matched + row.mismatched <= row.observations
+  && (!row.recentLengths?.length || (!row.expired && row.recentLengths.length <= row.observations && row.recentLengths.at(-1) === row.latestLength)))
 export const overviewSchema = z.object({
   accounts: z.array(z.object({
-    accountId: z.string().min(1), accountName: z.string(), enabled: z.boolean(), observationEnabled: z.boolean().nullable(), error: z.literal('unavailable').nullable(), models: z.array(modelSummary),
+    accountId: z.string().min(1), accountName: z.string(), enabled: z.boolean(), observationEnabled: z.boolean().nullable(), error: z.literal('unavailable').nullable(), models: z.array(modelSummary.strict()),
   }).strict()),
   nextCursor: z.string().min(1).nullable(),
   diagnostics: z.object({ unattributed: count, dropped: count, storageFailures: count }), nowMs: timestamp,
@@ -32,7 +33,7 @@ export const accountsSchema = z.object({
 })
 export const snapshotSchema = z.object({
   accountId: z.string().min(1), version: count.nullable(), settings: settingsSchema,
-  models: z.array(modelSummary.extend({
+  models: z.array(modelSummary.strict().extend({
     lengths: z.array(z.object({ length: count, count })),
     history: z.array(z.object({ observedAtMs: timestamp, length: count, fingerprint: z.string(), source, validation })),
   })),
@@ -45,6 +46,16 @@ export type Account = z.infer<typeof accountsSchema>['accounts'][number]
 export type OverviewAccount = Overview['accounts'][number]
 export type ModelSummary = OverviewAccount['models'][number]
 export type Model = Snapshot['models'][number]
+
+export function toSummary(row: Model): ModelSummary {
+  return modelSummary.parse({ ...row, recentLengths: recentSamples(row) })
+}
+
+export function recentSamples(row: ModelSummary | Model) {
+  if (row.expired) return []
+  // 详情 history 最新在前，概况 recentLengths 则按旧到新排列。
+  return row.recentLengths ?? ('history' in row ? row.history.slice(0, 12).reverse().map(item => item.length) : [])
+}
 
 export class ApiError extends Error {
   status: number

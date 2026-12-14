@@ -2,15 +2,14 @@
 import { fileURLToPath } from 'node:url'
 import { PluginPeer } from './qa-peer.mjs'
 
-const { resolveTheme, DEFAULT_THEME_COLOR, DEFAULT_CUSTOM_THEME_COLOR } = await import(
+const { createTheme } = await import(
   new URL('../frontend/node_modules/@codex-proxy/ui/dist/theme/index.js', import.meta.url).href
 )
-const css = mode => Object.entries(resolveTheme(mode, DEFAULT_THEME_COLOR, DEFAULT_CUSTOM_THEME_COLOR).tokens)
-  .map(([key, value]) => `${key}:${value}`).join(';')
-const themeCss = `:root{${css('light')}}:root[data-theme=dark]{${css('dark')};color-scheme:dark}body{padding:16px;box-sizing:border-box}`
+const themes = { light: createTheme({ scheme: 'light' }).tokens, dark: createTheme({ scheme: 'dark' }).tokens }
 const manifest = await Bun.file(new URL('../plugin.json', import.meta.url)).json()
 const peer = await new PluginPeer(manifest).start()
 const firstAccount = peer.accounts[0]
+peer.accountEmails.set(firstAccount, 'qa-panel@example.test')
 await peer.api('POST', 'api/settings', {
   accountId: firstAccount, expectedVersion: null,
   settings: { enabled: true, models: [], lengthRules: '292,400-500', retentionHours: 24 },
@@ -49,11 +48,19 @@ window.codexProxyPlugin = {
   },
   resourceUrl: path => '/'+path.replace(/^web\\//,'')
 };
-window.qaSetTheme = theme => {
+const themes = ${JSON.stringify(themes)};
+window.qaSetTheme = (theme, prefix = 'z') => {
+  const root = document.documentElement;
+  for (const key of Object.keys(themes.light)) {
+    root.style.removeProperty('--z-' + key);
+    root.style.removeProperty('--cp-' + key);
+    if (prefix) root.style.setProperty('--' + prefix + '-' + key, themes[theme][key]);
+  }
   window.codexProxyPlugin.theme = theme;
   document.documentElement.dataset.theme = theme;
   window.dispatchEvent(new CustomEvent('codex-proxy-themechange', {detail:{theme}}));
-};`
+};
+window.qaSetTheme('light');`
 
 const server = Bun.serve({
   hostname: '127.0.0.1', port: Number(process.env.QA_PORT ?? 4178),
@@ -86,7 +93,7 @@ const server = Bun.serve({
     if (!['index.html', 'app.js', 'app.css'].includes(path)) return new Response('Not found', { status: 404 })
     const file = Bun.file(new URL(`../frontend/dist/${path}`, import.meta.url))
     if (path === 'index.html') {
-      const html = (await file.text()).replace('<head>', `<head><style>${themeCss}</style><script>${bridge}</script>`)
+      const html = (await file.text()).replace('<head>', `<head><style>body{padding:16px}</style><script>${bridge}</script>`)
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     }
     return new Response(file, { headers: { 'Content-Type': path.endsWith('.js') ? 'text/javascript' : 'text/css' } })

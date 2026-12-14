@@ -1,5 +1,5 @@
-import { computed, hasInjectionContext, onMounted, ref } from 'vue'
-import { ApiError, overviewSchema, parseDraft, request, snapshotSchema } from './api'
+import { computed, hasInjectionContext, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ApiError, overviewSchema, parseDraft, request, snapshotSchema, toSummary } from './api'
 import type { Overview, OverviewAccount, PluginHost, Settings, Snapshot } from './api'
 
 const PAGE_LIMIT = 20
@@ -11,6 +11,9 @@ export function createStateController(host: () => PluginHost | undefined = () =>
   const diagnostics = ref<Overview['diagnostics'] | null>(null)
   const nowMs = ref(0)
   const loading = ref(false)
+  const progress = ref(0)
+  const interval = ref(0)
+  const clock = ref(Date.now())
   const cancelled = ref(false)
   const complete = ref(false)
   const overviewError = ref('')
@@ -55,6 +58,7 @@ export function createStateController(host: () => PluginHost | undefined = () =>
     conflict.value = false
   }
   function clearDetail() {
+    detailLoading.value = false
     activeAccountId.value = ''
     snapshot.value = null
     detailError.value = ''
@@ -63,37 +67,45 @@ export function createStateController(host: () => PluginHost | undefined = () =>
     conflict.value = false
     baseline.value = ''
   }
-  async function loadOverview(mode: 'reload' | 'resume' = accounts.value.length || nextCursor.value ? 'resume' : 'reload') {
-    if (loading.value) return
+  async function loadOverview(mode: 'reload' | 'resume' = nextCursor.value ? 'resume' : 'reload') {
+    if (loading.value || saving.value) return
+    const staged = mode === 'reload' && (accounts.value.length > 0 || complete.value)
+    const rows = staged ? [] : accounts.value
+    const known = new Set(rows.map(account => account.accountId))
+    const seen = new Set<string>()
+    progress.value = rows.length
     const token = ++overviewSequence
     loading.value = true
     cancelled.value = false
     overviewError.value = ''
-    if (mode === 'reload') {
-      accounts.value = []
-      nextCursor.value = null
-      diagnostics.value = null
-      nowMs.value = 0
-      complete.value = false
-    }
     try {
       let cursor = mode === 'reload' ? null : nextCursor.value
       while (true) {
         const page = await request(host(), 'api/overview', overviewSchema, { cursor, limit: PAGE_LIMIT })
         if (token !== overviewSequence) return
-        const known = new Set(accounts.value.map(account => account.accountId))
-        accounts.value.push(...page.accounts.filter(account => !known.has(account.accountId)))
-        if (cursor !== null && page.nextCursor === cursor) throw new Error('概况分页游标未前进，请重新加载')
+        if (cursor) seen.add(cursor)
+        if (page.nextCursor && seen.has(page.nextCursor)) throw new Error('概况分页游标未前进，请重新加载')
+        for (const account of page.accounts) {
+          if (!known.has(account.accountId)) rows.push(account)
+          known.add(account.accountId)
+        }
+        progress.value = rows.length
         cursor = page.nextCursor
+        if (staged) {
+          if (cancelled.value) return
+          if (cursor) continue
+          accounts.value = rows
+        }
         nextCursor.value = page.nextCursor
         diagnostics.value = page.diagnostics
         nowMs.value = page.nowMs
+        clock.value = Date.now()
         if (!page.nextCursor || cancelled.value || token !== overviewSequence) break
       }
       complete.value = !cancelled.value && nextCursor.value === null
     } catch (e) {
       overviewError.value = message(e)
-      complete.value = false
+      if (!staged) complete.value = false
     } finally {
       if (token === overviewSequence) loading.value = false
     }
@@ -101,6 +113,7 @@ export function createStateController(host: () => PluginHost | undefined = () =>
   function cancelOverview() {
     if (!loading.value) return
     cancelled.value = true
+    interval.value = 0
   }
   async function openAccount(accountId: string) {
     if (saving.value || dirty.value) return
@@ -166,7 +179,7 @@ export function createStateController(host: () => PluginHost | undefined = () =>
   }
   async function save() {
     const accountId = activeAccountId.value
-    if (!accountId || saving.value || detailLoading.value || conflict.value) return
+    if (!accountId || saving.value || loading.value || detailLoading.value || conflict.value) return
     formError.value = ''
     notice.value = ''
     let settings: Settings
@@ -180,18 +193,32 @@ export function createStateController(host: () => PluginHost | undefined = () =>
       setDraft(result.settings, result.version)
       notice.value = '配置已保存'
       const overviewAccount = accounts.value.find(account => account.accountId === accountId)
-      if (overviewAccount && !overviewAccount.error) {
+      if (overviewAccount) {
+        overviewAccount.error = null
         overviewAccount.observationEnabled = result.settings.enabled
-        overviewAccount.models = result.models
+        overviewAccount.models = result.models.map(toSummary)
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) conflict.value = true
       else formError.value = message(e)
     } finally { saving.value = false }
   }
-  function start() { void loadOverview('reload') }
-  if (hasInjectionContext()) onMounted(start)
+  function tick(hidden: boolean) {
+    if (hidden || modalOpen.value || !interval.value) return
+    return loadOverview()
+  }
+  if (hasInjectionContext()) {
+    onMounted(() => { void loadOverview('reload') })
+    const timer = window.setInterval(() => { if (!document.hidden) clock.value = Date.now() }, 10000)
+    onUnmounted(() => window.clearInterval(timer))
+    watch(interval, (seconds, _, cleanup) => {
+      if (!seconds) return
+      const refresh = window.setInterval(() => { void tick(document.hidden) }, seconds * 1000)
+      cleanup(() => window.clearInterval(refresh))
+    })
+  }
   return {
+    tick, interval, clock, progress,
     accounts, stats, nextCursor, diagnostics, nowMs, loading, cancelled, complete, overviewError,
     modalOpen, confirmClose, activeAccountId, snapshot, detailLoading, detailError, saving, formError, notice, conflict,
     enabled, models, lengthRules, retention, dirty, setDraft,

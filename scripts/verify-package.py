@@ -18,6 +18,18 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def verify_web(directory):
+    files = {entry.name: entry for entry in directory.iterdir()}
+    require(set(files) == {"index.html", "app.js", "app.css"}, "Unexpected management assets")
+    for name, path in files.items():
+        require(path.is_file() and 0 < path.stat().st_size <= 1024 * 1024, f"Invalid management asset size: {name}")
+    html = files["index.html"].read_text()
+    require('src="./app.js"' in html and 'href="./app.css"' in html, "Expected relative management assets")
+    require("--z-card-bg" in files["app.css"].read_text() and "--z-input-bg" in files["app.css"].read_text(),
+            "Expected host theme tokens in production CSS")
+    require(b"acct_demo_" not in files["app.js"].read_bytes(), "Preview fixtures in production build")
+
+
 def verify(tag, directory, binary):
     require(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag), "Not a stable version tag")
     source = json.loads(Path("plugin.json").read_text())
@@ -25,6 +37,7 @@ def verify(tag, directory, binary):
     frontend = json.loads(Path("frontend/package.json").read_text())
     version = tag[1:]
     require(source["version"] == cargo["package"]["version"] == frontend["version"] == version, "Version mismatch")
+    verify_web(Path("frontend/dist"))
     identity = "dean-cherry.state-observer"
     filename = f"{identity}-{version}-x86_64-unknown-linux-gnu.tar.gz"
     require({entry.name for entry in directory.iterdir()} == {filename, filename + ".sha256"}, "Unexpected release assets")

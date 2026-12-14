@@ -1,203 +1,169 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { BaseButton, BaseCard, BaseConfirmModal, BaseEmpty, BaseInput, BaseModal, BaseTablePagination, BaseTag } from '@codex-proxy/ui'
-import ObservationTable from './ObservationTable.vue'
+import { computed, ref, watch } from 'vue'
+import { ZButton, ZCard, ZConfigProvider, ZEmpty, ZInput, ZPagination, ZTag } from '@codex-proxy/ui'
+import { zhHans } from '@codex-proxy/ui/locale'
 import AccountGroup from './AccountGroup.vue'
+import AccountDialog from './AccountDialog.vue'
 import { useState } from './useState'
-import { accountLabel, clampPage, filterAccountGroups, pageGroups, statusNames } from './overviewGroups'
+import { byModel, clampPage, displayName, filterAccountGroups, matrixCell, pageGroups, relative, statusNames } from './overviewGroups'
 import type { RowStatus } from './overviewGroups'
 
-const state = useState()
-const accountFilter = ref('')
-const modelFilter = ref('')
-const statusFilter = ref<RowStatus | ''>('')
-const currentPage = ref(1)
-const pageSize = ref(10)
-const GRACE_KEY = 'state-observer:expired-grace-hours'
-const graceOptions = [{ hours: 0, label: '仅显示有效' }, { hours: 1, label: '过期后 1 小时' }, { hours: 6, label: '过期后 6 小时' }, { hours: 24, label: '过期后 24 小时' }, { hours: 168, label: '过期后 7 天' }]
-const graceHours = ref(readGrace())
-const filteredGroups = computed(() => filterAccountGroups(
-  state.accounts.value,
-  { account: accountFilter.value, model: modelFilter.value, status: statusFilter.value },
-  { nowMs: state.nowMs.value, graceMs: graceHours.value * 3_600_000 },
-))
-const archivedTotal = computed(() => filteredGroups.value.reduce((sum, account) => sum + account.archived, 0))
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredGroups.value.length / pageSize.value)))
-const pagedGroups = computed(() => pageGroups(filteredGroups.value, currentPage.value, pageSize.value))
-const pagination = computed(() => ({ currentPage: currentPage.value, pageSize: pageSize.value, total: filteredGroups.value.length, pageSizes: [10, 20, 50] }))
-const activeName = computed(() => {
-  const account = state.accounts.value.find(account => account.accountId === state.activeAccountId.value)
-  return account ? accountLabel(account) : state.activeAccountId.value || '账号详情'
+const s = useState()
+const views = ['账号', '按模型', '对比矩阵']
+const view = ref(views[0])
+const privateMode = ref(false)
+const account = ref('')
+const model = ref('')
+const initial = ref('')
+const status = ref<RowStatus | ''>('')
+const sort = ref('目录顺序')
+const page = ref(1)
+const size = ref(10)
+const graceKey = 'state-observer:expired-grace-hours'
+const options = [0, 1, 6, 24, 168]
+const hours = ref(0)
+try {
+  const saved = Number(window.localStorage.getItem(graceKey))
+  if (options.includes(saved)) hours.value = saved
+} catch { /* 宿主沙箱可能禁用本地存储 */ }
+watch(hours, value => {
+  try { window.localStorage.setItem(graceKey, String(value)) } catch { /* 仅本次生效 */ }
 })
-const scopeLabel = computed(() => state.complete.value ? `全部账号 ${state.accounts.value.length} 个` : `已加载 ${state.accounts.value.length} 个账号${state.nextCursor.value ? '，尚未完成' : ''}`)
-watch([accountFilter, modelFilter, statusFilter, graceHours], () => { currentPage.value = 1 })
-watch(graceHours, hours => {
-  // 展示期限只是本机浏览偏好，存储不可用时静默回退为会话内生效。
-  try { window.localStorage.setItem(GRACE_KEY, String(hours)) }
-  catch { /* 宿主沙箱可能禁用 localStorage */ }
-})
-
-function readGrace(): number {
-  try {
-    const saved = Number(window.localStorage.getItem(GRACE_KEY))
-    return graceOptions.some(option => option.hours === saved) ? saved : 0
-  }
-  catch { return 0 }
+const originals = computed(() => new Map(s.accounts.value.map(item => [item.accountId, item])))
+const labels = computed(() => new Map(s.accounts.value.map((item, index) => [item.accountId, displayName(item, privateMode.value, index + 1)])))
+const display = computed(() => ({ nowMs: s.nowMs.value, graceMs: hours.value * 3_600_000 }))
+function select(key: RowStatus | '') {
+  return filterAccountGroups(s.accounts.value, { account: privateMode.value ? '' : account.value, model: model.value, status: key },
+    display.value)
 }
-watch(totalPages, () => { currentPage.value = clampPage(currentPage.value, filteredGroups.value.length, pageSize.value) })
-watch(() => state.saving.value, async (saving, wasSaving) => {
-  if (wasSaving && !saving && state.modalOpen.value) {
-    // 保存按钮变为禁用后恢复到可用控件，避免焦点落到弹窗外导致 Escape 失效。
-    await nextTick()
-    document.getElementById('account-close')?.focus()
-  }
+const metrics = computed(() => (['', 'live', 'latest', 'mismatch', 'changed', 'expired', 'unobserved', 'unavailable'] as const).map(key => {
+  const rows = select(key)
+  return { key, title: key ? statusNames[key] : '全部状态', count: rows.length, models: rows.reduce((n, item) => n + item.models.length, 0) }
+}))
+const groups = computed(() => {
+  const rows = select(status.value)
+  if (sort.value === '名称') return rows.sort((a, b) => labels.value.get(a.accountId)!.localeCompare(labels.value.get(b.accountId)!, 'zh-CN'))
+  if (sort.value === '最近观测') return rows.sort((a, b) => Math.max(0, ...b.models.map(m => m.lastObservedAtMs)) - Math.max(0, ...a.models.map(m => m.lastObservedAtMs)))
+  if (sort.value === '模型数') return rows.sort((a, b) => b.models.length - a.models.length)
+  return rows
 })
-
-function retryOverview() {
-  void state.loadOverview(state.accounts.value.length && state.nextCursor.value ? 'resume' : 'reload')
+const buckets = computed(() => byModel(groups.value))
+const modelView = computed(() => view.value === '按模型')
+watch(status, key => {
+  if (modelView.value && (key === 'unavailable' || key === 'unobserved')) view.value = '账号'
+})
+const total = computed(() => modelView.value ? buckets.value.length : groups.value.length)
+const visible = computed(() => pageGroups(groups.value, page.value, size.value))
+const modelPage = computed(() => pageGroups(buckets.value, page.value, size.value))
+const columns = computed(() => byModel(visible.value).map(([name]) => name))
+const matrix = computed(() => visible.value.map(group => ({ id: group.accountId,
+  cells: columns.value.map(name => ({ name, value: matrixCell(group, originals.value.get(group.accountId)!, name, display.value) })),
+})))
+const collapsed = ref(new Set<string>())
+function toggle(key: string) {
+  if (!collapsed.value.delete(key)) collapsed.value.add(key)
 }
+function expandAll(open: boolean) {
+  const keys = modelView.value ? buckets.value.map(([name]) => `model:${name}`) : groups.value.map(row => `account:${row.accountId}`)
+  for (const key of keys) {
+    if (open) collapsed.value.delete(key)
+    else collapsed.value.add(key)
+  }
+}
+function open(id: string, name = '') {
+  initial.value = name
+  void s.openAccount(id)
+}
+watch([account, model, status, hours, sort, size, view, privateMode], () => { page.value = 1 })
+watch(total, value => { page.value = clampPage(page.value, value, size.value) })
 </script>
 
 <template>
-  <main class="flex min-w-0 flex-col gap-4 font-sans text-cp-text">
-    <BaseCard padding="compact" aria-label="账号概况范围">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <BaseTag type="primary">{{ scopeLabel }}</BaseTag>
-          <BaseTag v-if="state.cancelled.value" type="warning">已取消自动加载</BaseTag>
-          <BaseTag v-if="state.loading.value" type="info">正在加载账号页</BaseTag>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <BaseButton v-if="state.loading.value" size="sm" @click="state.cancelOverview()">取消加载</BaseButton>
-          <BaseButton v-else-if="!state.complete.value && state.nextCursor.value" size="sm" @click="state.loadOverview('resume')">继续加载</BaseButton>
-          <BaseButton size="sm" :loading="state.loading.value" @click="state.loadOverview('reload')">重新加载</BaseButton>
-        </div>
+  <ZConfigProvider :locale="zhHans">
+  <main class="grid min-w-0 gap-3 font-sans text-z-sm text-z-text">
+    <ZCard padding="compact" aria-label="账号概况范围">
+      <div class="bar">
+        <ZTag type="primary">{{ s.complete.value ? '全部' : '已加载' }} {{ s.accounts.value.length }} 个账号</ZTag>
+        <span v-if="s.nowMs.value" class="muted">更新于 {{ new Date(s.nowMs.value).toLocaleTimeString('zh-CN') }} · {{ relative(s.nowMs.value, s.clock.value) }}</span>
+        <span v-if="s.loading.value" role="status">加载中 · {{ s.progress.value }} 个账号</span>
+        <span v-else-if="s.cancelled.value">已取消加载</span>
+        <label class="bar sm:ml-auto"><input v-model="privateMode" type="checkbox">隐私模式</label>
+        <label class="bar">自动刷新<select v-model.number="s.interval.value"><option :value="0">关</option><option v-for="n in [15,30,60,300]" :key="n" :value="n">{{ n }} 秒</option></select></label>
+        <ZButton v-if="s.loading.value" size="small" @click="s.cancelOverview()">取消加载</ZButton>
+        <ZButton v-else size="small" type="primary" @click="s.loadOverview()">{{ s.nextCursor.value ? '继续加载' : '刷新概况' }}</ZButton>
       </div>
-      <p v-if="!state.complete.value" class="mt-2 mb-0 text-cp-xs text-cp-text-secondary">加载完成前，统计只覆盖已加载账号</p>
-      <div v-if="state.overviewError.value" role="alert" class="mt-3 flex flex-wrap items-center gap-2 rounded-cp bg-cp-error-container p-3 text-cp-sm text-cp-error-on-container">
-        <span>{{ state.overviewError.value }}</span>
-        <BaseButton size="sm" @click="retryOverview">重试</BaseButton>
+      <div v-if="s.overviewError.value" role="alert" class="bar mt-2 text-z-error-text">
+        {{ privateMode ? '概况读取失败' : s.overviewError.value }}{{ s.accounts.value.length ? ' · 仍显示上次加载的数据' : '' }}
+        <ZButton size="small" @click="s.loadOverview('reload')">重新加载</ZButton>
       </div>
-    </BaseCard>
-
-    <section class="grid min-w-0 grid-cols-3 gap-3 md:grid-cols-5" aria-label="已加载账号统计">
-      <BaseCard v-for="item in [
-        { label: '账号', value: state.stats.value.total, hint: scopeLabel },
-        { label: '有观测', value: state.stats.value.withObservations, hint: '包含历史观测' },
-        { label: '有不匹配', value: state.stats.value.mismatch, hint: '保留样本内' },
-        { label: '有过期', value: state.stats.value.expired, hint: '本地保留窗口' },
-        { label: '读取失败', value: state.stats.value.unavailable, hint: '不视为健康' },
-      ]" :key="item.label" padding="compact" as="article">
-        <p class="m-0 text-cp-xs text-cp-text-secondary">{{ item.label }}</p>
-        <p class="mt-2 mb-0 font-mono text-cp-xl font-bold text-cp-text">{{ item.value }}</p>
-        <p class="mt-1 mb-0 hidden text-cp-xs text-cp-text-tertiary sm:block">{{ item.hint }}</p>
-      </BaseCard>
+    </ZCard>
+    <section class="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8" aria-label="已加载账号统计">
+      <ZCard v-for="item in metrics" :key="item.key" as="article" padding="none">
+        <button class="metric" :aria-pressed="status === item.key" @click="status = status === item.key ? '' : item.key">
+          <span>{{ item.title }}</span>
+          <span><b class="text-z-xl">{{ item.count }}</b> 账号</span>
+          <span class="muted">{{ item.key === 'unavailable' ? '模型未知' : `${item.models} 个模型记录` }}</span>
+        </button>
+      </ZCard>
     </section>
-
-    <BaseCard title="账号与模型概况" padding="compact">
-      <template #actions><BaseTag>{{ filteredGroups.length }} 个账号</BaseTag></template>
-      <div class="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_10rem]">
-        <div class="flex min-w-0 flex-col gap-2">
-          <label for="account-filter" class="text-cp-sm font-bold">账号</label>
-          <BaseInput id="account-filter" v-model="accountFilter" type="search" placeholder="搜索名称或 ID" />
-        </div>
-        <div class="flex min-w-0 flex-col gap-2">
-          <label for="model-filter" class="text-cp-sm font-bold">模型</label>
-          <BaseInput id="model-filter" v-model="modelFilter" type="search" placeholder="输入实际发送模型" />
-        </div>
-        <div class="flex min-w-0 flex-col gap-2">
-          <label for="status-filter" class="text-cp-sm font-bold">状态</label>
-          <select id="status-filter" v-model="statusFilter"
-            class="h-cp-control w-full min-w-0 rounded-cp border-0 bg-[var(--cp-input-bg)] px-3 text-cp text-cp-text shadow-cp-input focus-visible:outline-2 focus-visible:outline-cp-control-outline">
-            <option value="">全部状态</option>
-            <option v-for="(name, status) in statusNames" :key="status" :value="status">{{ name }}</option>
-          </select>
-        </div>
-        <div class="flex min-w-0 flex-col gap-2">
-          <label for="grace-filter" class="text-cp-sm font-bold">过期展示期限</label>
-          <select id="grace-filter" v-model.number="graceHours" aria-describedby="grace-help"
-            class="h-cp-control w-full min-w-0 rounded-cp border-0 bg-[var(--cp-input-bg)] px-3 text-cp text-cp-text shadow-cp-input focus-visible:outline-2 focus-visible:outline-cp-control-outline">
-            <option v-for="option in graceOptions" :key="option.hours" :value="option.hours">{{ option.label }}</option>
-          </select>
-        </div>
-      </div>
-      <p id="grace-help" class="mt-2 mb-0 text-cp-xs text-cp-text-secondary">
-        过期超过展示期限的模型移入账号详情的「历史 State」<template v-if="archivedTotal">，当前已收起 {{ archivedTotal }} 个</template>；筛选「已过期」时全部显示
-      </p>
-      <p v-if="!state.complete.value" class="mt-2 mb-0 text-cp-xs text-cp-text-secondary">筛选暂时只覆盖已加载账号</p>
-
-      <p v-if="state.loading.value && !state.accounts.value.length" role="status" class="my-6 text-cp-sm text-cp-text-secondary">正在加载账号与模型记录</p>
-      <BaseEmpty v-else-if="!state.accounts.value.length && !state.overviewError.value" class="mt-4" title="暂无可访问的 OpenAI 账号" description="概况包含停用账号、空账号和读取失败账号" surface="none" />
-      <BaseEmpty v-else-if="!filteredGroups.length && state.accounts.value.length" class="mt-4" title="没有匹配的账号或模型" description="调整筛选条件后结果会立即更新" surface="none" />
-      <div v-else-if="filteredGroups.length" class="mt-4 flex min-w-0 flex-col gap-3" :aria-busy="state.loading.value">
-        <AccountGroup v-for="account in pagedGroups" :key="account.accountId" :account="account" @open="state.openAccount" />
-      </div>
-      <p class="mt-3 mb-0 text-cp-xs text-cp-text-secondary">按账号整组分页，点击账号标题可收起或展开模型</p>
-      <BaseTablePagination :pagination="pagination" :loading="state.loading.value" @page-change="page => currentPage = page" @page-size-change="size => { pageSize = size; currentPage = 1 }" />
-      <p class="mt-2 mb-0 text-cp-xs text-cp-text-secondary">统计只覆盖本地保留窗口内的有界观测样本，不代表全部请求，过期不表示上游 State 失效</p>
-    </BaseCard>
-
-    <BaseCard padding="compact">
-      <details>
-        <summary class="cursor-pointer text-cp-sm font-bold">观测范围与诊断</summary>
-        <div class="mt-3 flex flex-col gap-2 text-cp-sm text-cp-text-secondary">
-          <p class="m-0">只记录业务响应中可见的 State 元数据，不主动请求或刷新 State</p>
-          <p class="m-0">诊断计数覆盖当前进程已知的未归属、丢弃和存储失败事件，不是全量审计</p>
-          <dl v-if="state.diagnostics.value" class="m-0 grid grid-cols-2 gap-2">
-            <dt>未归属事件</dt><dd class="m-0 font-mono">{{ state.diagnostics.value.unattributed }}</dd>
-            <dt>丢弃事件</dt><dd class="m-0 font-mono">{{ state.diagnostics.value.dropped }}</dd>
-            <dt>存储失败</dt><dd class="m-0 font-mono">{{ state.diagnostics.value.storageFailures }}</dd>
-          </dl>
-          <p v-else class="m-0">完成首个概况页后显示诊断计数</p>
-        </div>
-      </details>
-    </BaseCard>
-
-    <BaseModal :model-value="state.modalOpen.value" :title="activeName" :description="activeName !== state.activeAccountId.value ? state.activeAccountId.value : undefined" size="xl" :dismissible="!state.saving.value" @update:model-value="open => { if (!open) state.requestClose() }">
-      <div class="flex min-w-0 flex-col gap-4">
-        <div v-if="state.detailError.value" role="alert" class="flex flex-wrap items-center gap-2 rounded-cp bg-cp-error-container p-3 text-cp-sm text-cp-error-on-container">
-          <span>{{ state.detailError.value }}</span>
-          <BaseButton size="sm" :loading="state.detailLoading.value" @click="state.refreshDetail(true)">重试</BaseButton>
-        </div>
-        <p v-if="state.detailLoading.value" role="status" class="m-0 text-cp-sm text-cp-text-secondary">正在读取账号观测与配置</p>
-        <template v-if="state.snapshot.value">
-          <ObservationTable :key="state.snapshot.value.accountId" :snapshot="state.snapshot.value" />
-          <BaseCard title="账号配置" padding="compact">
-            <form class="flex flex-col gap-4" @submit.prevent="state.save()">
-              <fieldset :disabled="state.saving.value || state.detailLoading.value" class="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
-                <label class="flex items-center gap-2 text-cp-sm font-bold"><input v-model="state.enabled.value" type="checkbox" class="size-4 accent-cp-primary">启用观测</label>
-                <div class="flex flex-col gap-2">
-                  <label for="models" class="text-cp-sm font-bold">观察模型</label><BaseInput id="models" v-model="state.models.value" aria-describedby="models-help" placeholder="留空观察所有模型" />
-                  <p id="models-help" class="m-0 text-cp-xs text-cp-text-secondary">以逗号分隔实际发送模型名称</p>
-                </div>
-                <div class="flex flex-col gap-2">
-                  <label for="rules" class="text-cp-sm font-bold">长度规则</label><BaseInput id="rules" v-model="state.lengthRules.value" aria-describedby="rules-help" placeholder="200,300,400-500" />
-                  <p id="rules-help" class="m-0 text-cp-xs text-cp-text-secondary">正整数或闭区间，留空不限长度</p>
-                </div>
-                <div class="flex flex-col gap-2">
-                  <label for="retention" class="text-cp-sm font-bold">保留时间（小时）</label><BaseInput id="retention" v-model="state.retention.value" type="number" min="1" max="168" step="1" required aria-describedby="retention-help" />
-                  <p id="retention-help" class="m-0 text-cp-xs text-cp-text-secondary">1 至 168 小时，仅影响本地观测保留，不代表上游有效期</p>
-                </div>
-              </fieldset>
-            </form>
-          </BaseCard>
+    <ZCard padding="compact">
+      <div class="bar">
+        <button v-for="name in views" :key="name" class="tab" :aria-pressed="view === name" @click="view = name">{{ name }}</button>
+        <span class="muted">{{ groups.length }} 个账号 · {{ buckets.length }} 种模型</span>
+        <label class="bar sm:ml-auto">账号排序<select v-model="sort"><option v-for="name in ['目录顺序','最近观测','名称','模型数']" :key="name">{{ name }}</option></select></label>
+        <template v-if="view !== '对比矩阵'">
+          <ZButton size="small" @click="expandAll(true)">全部展开</ZButton><ZButton size="small" @click="expandAll(false)">全部收起</ZButton>
         </template>
       </div>
-      <template #footer>
-        <div v-if="state.conflict.value" role="alert" class="flex basis-full flex-col gap-2 rounded-cp bg-cp-warning-container p-3 text-cp-sm text-cp-warning-on-container">
-          <span>配置已被其他页面修改，草稿仍保留，请载入最新配置后重新编辑</span>
-          <BaseButton :disabled="state.detailLoading.value" @click="state.refreshDetail(true)">放弃草稿并载入最新配置</BaseButton>
+      <div class="my-3 grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <ZInput v-if="!privateMode" id="account-filter" v-model="account" aria-label="账号名称或 ID" placeholder="搜索名称或 ID" type="search" clearable />
+        <span v-else class="muted self-center">隐私模式 · 已暂停账号搜索</span>
+        <ZInput id="model-filter" v-model="model" aria-label="筛选模型" placeholder="搜索实际发送模型" type="search" clearable />
+        <select id="status-filter" v-model="status" aria-label="状态"><option value="">全部状态</option><option v-for="(name, key) in statusNames" :key="key" :value="key">{{ name }}</option></select>
+        <select id="grace-filter" v-model.number="hours" aria-label="过期展示期限"><option v-for="h in options" :key="h" :value="h">{{ h ? `过期后再展示 ${h} 小时` : '仅显示窗口内' }}</option></select>
+      </div>
+      <p class="muted">卡片按已加载账号和搜索条件统计，点击切换状态。已过期含全部归档；过期仅指本地保留窗口，不代表上游有效性。趋势取最近至多 12 条样本，不是全量审计。</p>
+      <p v-if="!s.complete.value" class="muted">加载尚未完成，统计与筛选只覆盖已加载部分。</p>
+      <p v-if="modelView" class="muted">按模型整组分页，仅列出可见记录；未观测、读取失败和仅归档账号请切回账号视图查看。</p>
+      <p v-if="view === '对比矩阵'" class="muted">列为本页可见模型，单元格为最新长度与规则结果。未观测仅表示当前没有记录。</p>
+      <ZEmpty v-if="!total" class="my-3" :title="s.loading.value ? '正在读取概况' : !s.accounts.value.length ? (s.overviewError.value ? '概况不可用' : '暂无账号') : '没有匹配的记录'" surface="none" />
+      <div v-else class="my-3 grid min-w-0 gap-2">
+        <template v-if="view === '账号'">
+          <AccountGroup v-for="item in visible" :key="item.accountId" :account="item" :labels="labels" :title="labels.get(item.accountId)!"
+            :entries="item.models.map(row => ({ account: item, row }))" :expanded="!collapsed.has(`account:${item.accountId}`)" :now="s.clock.value" @toggle="toggle(`account:${item.accountId}`)" @open="open" />
+        </template>
+        <template v-else-if="modelView">
+          <AccountGroup v-for="[name, entries] in modelPage" :key="name" :labels="labels" :title="name" :entries="entries"
+            :expanded="!collapsed.has(`model:${name}`)" :now="s.clock.value" @toggle="toggle(`model:${name}`)" @open="open" />
+        </template>
+        <div v-else class="scroll group-box" role="region" aria-label="对比矩阵，可横向滚动" tabindex="0">
+          <table>
+            <thead><tr><th>账号</th><th v-for="name in columns" :key="name">{{ name }}</th></tr></thead>
+            <tbody><tr v-for="(item, i) in matrix" :key="item.id">
+              <th scope="row"><button class="link" @click="open(item.id)">{{ labels.get(item.id) }}</button>
+                <span v-if="!visible[i].models.length"> · {{ visible[i].error ? '读取失败' : visible[i].archived ? '已归档' : '未观测' }}</span>
+              </th>
+              <td v-for="cell in item.cells" :key="cell.name">
+                <span v-if="typeof cell.value === 'string' && cell.value !== '已归档'" class="muted">{{ cell.value }}</span>
+                <button v-else class="link" @click="open(item.id, cell.name)">
+                  <span class="sr-only">{{ labels.get(item.id) }} {{ cell.name }} 模型详情</span>
+                  <template v-if="typeof cell.value === 'string'">{{ cell.value }}</template>
+                  <template v-else>{{ cell.value.expired ? '历史 ' : '' }}{{ cell.value.latestLength }} · {{ { mismatch: '不匹配', matched: '匹配', unrestricted: '不限' }[cell.value.validation] }}</template>
+                </button>
+              </td>
+            </tr></tbody>
+          </table>
         </div>
-        <p v-if="state.formError.value" role="alert" class="m-0 basis-full text-cp-sm text-cp-error-text">{{ state.formError.value }}</p>
-        <p v-if="state.notice.value" role="status" class="m-0 basis-full text-cp-sm text-cp-success-text">{{ state.notice.value }}</p>
-        <BaseButton v-if="state.snapshot.value && state.dirty.value && !state.conflict.value" :disabled="state.saving.value || state.detailLoading.value" @click="state.setDraft(state.snapshot.value.settings, state.snapshot.value.version)">放弃修改</BaseButton>
-        <BaseButton variant="primary" :loading="state.saving.value" :disabled="!state.snapshot.value || state.detailLoading.value || state.conflict.value || (!state.dirty.value && state.snapshot.value.version !== null)" @click="state.save()">保存配置</BaseButton>
-        <BaseButton id="account-close" :disabled="state.saving.value" @click="state.requestClose()">关闭</BaseButton>
-      </template>
-    </BaseModal>
-
-    <BaseConfirmModal v-model="state.confirmClose.value" title="放弃未保存的配置草稿" confirm-text="放弃并关闭" destructive @confirm="state.confirmDiscardClose()">
-      当前账号配置有未保存修改，关闭后将丢失草稿
-    </BaseConfirmModal>
+      </div>
+      <ZPagination v-model:current-page="page" v-model:page-size="size" :total="total" :page-sizes="[10,20,50]" />
+    </ZCard>
+    <ZCard padding="compact">
+      <details><summary class="cursor-pointer font-bold">观测范围与诊断</summary>
+        <p class="muted">仅记录业务响应中的 State 元数据，不主动请求模型或刷新 State。以下为当前进程计数。</p>
+        <p v-if="s.diagnostics.value">未归属 {{ s.diagnostics.value.unattributed }} · 丢弃 {{ s.diagnostics.value.dropped }} · 存储失败 {{ s.diagnostics.value.storageFailures }}</p>
+      </details>
+    </ZCard>
+    <AccountDialog :state="s" :private-mode="privateMode" :initial="initial" :name="labels.get(s.activeAccountId.value) ?? '账号详情'" />
   </main>
+  </ZConfigProvider>
 </template>

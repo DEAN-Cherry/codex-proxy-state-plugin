@@ -1,7 +1,7 @@
 {
   "name": "@codex-proxy/state-frontend",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "packageManager": "pnpm@11.22.0",
   "scripts": {
@@ -12,7 +12,7 @@
     "test": "node --experimental-strip-types --test --loader ./src/test-loader.mjs src/api.test.ts src/overview.test.ts src/useState.test.ts"
   },
   "dependencies": {
-    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#3525a932a6838530b7425182e04a9ff9ef36de9c",
+    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#ae52bbab26799de6f3d7a9f26fd7c57387ee37eb",
     "vue": "3.5.42",
     "zod": "4.3.6"
   },
@@ -22,6 +22,7 @@
     "@types/node": "26.5.1",
     "@vitejs/plugin-vue": "6.0.8",
     "eslint": "10.10.0",
+    "eslint-formatter-unix": "9.0.1",
     "eslint-plugin-vue": "10.8.0",
     "tailwindcss": "4.3.3",
     "typescript": "6.0.3",

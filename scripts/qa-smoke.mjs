@@ -86,6 +86,7 @@ try {
   assert.equal(persisted.schema_version, 1)
   assert.equal(persisted.value.models.length, 2)
   assert.equal(peer.states.get(`settings:${accountId}`).version, 2)
+  await peer.observe(accountId, 'qa-http-model', 410)
 
   const overviewPages = []
   let cursor = null
@@ -117,6 +118,7 @@ try {
     for (const model of account.models) {
       assert.ok(!Object.hasOwn(model, 'history'))
       assert.ok(!Object.hasOwn(model, 'lengths'))
+      assert.deepEqual(model.recentLengths, model.model === 'qa-http-model' ? [292, 410] : [480])
     }
   }
   const exposed = JSON.stringify({ directory: directory.value, overview: overviewPages, snapshot: snapshot.value, states: [...peer.states] })
